@@ -1,5 +1,7 @@
 import 'package:downplayer/controllers/player_controller.dart';
 import 'package:downplayer/screens/albums_tab.dart';
+import 'package:downplayer/screens/download_tab.dart';
+import 'package:downplayer/screens/playlists_tab.dart';
 import 'package:flutter/material.dart';
 import 'package:on_audio_query/on_audio_query.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -45,10 +47,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
     }
   }
 
-  @override
+ @override
   Widget build(BuildContext context) {
+    // 1. MUDAR O LENGTH PARA 5 AQUI
     return DefaultTabController(
-      length: 4,
+      length: 5, 
       child: Scaffold(
         appBar: AppBar(
           title: const Text('Biblioteca', style: TextStyle(fontWeight: FontWeight.bold)),
@@ -66,6 +69,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
               Tab(text: 'ÁLBUNS'),
               Tab(text: 'ARTISTAS'),
               Tab(text: 'PLAYLISTS'),
+              // 2. ADICIONAR A ABA VISUAL AQUI
+              Tab(text: 'DOWNLOADS'), 
             ],
           ),
         ),
@@ -74,7 +79,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
             _buildSongsList(),
             const AlbumsTab(),
             const Center(child: Text('Artistas')),
-            const Center(child: Text('Playlists')),
+            const PlaylistsTab(),
+            // 3. A TELA DE DOWNLOAD FICA COMO 5º ITEM
+            const DownloadTab(), 
           ],
         ),
       ),
