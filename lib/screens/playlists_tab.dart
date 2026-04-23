@@ -1,3 +1,5 @@
+import 'package:downplayer/controllers/player_controller.dart';
+import 'package:downplayer/screens/smart_playlists_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:on_audio_query/on_audio_query.dart';
 
@@ -66,9 +68,25 @@ class PlaylistsTab extends StatelessWidget {
                 ),
                 subtitle: const Text('Playlist Automática'),
                 onTap: () {
-                  // Aqui implementaremos a lógica de abrir cada lista inteligente no futuro
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text('Abrir: ${smartItem['title']}')),
+                  List<SongModel> selectedSongs = [];
+                  if (smartItem['title'] == 'Favoritas') {
+                    selectedSongs = PlayerController.instance.favoriteSongs;
+                  } else if (smartItem['title'] == 'Últimas tocadas') {
+                    selectedSongs = PlayerController.instance.recentlyPlayedSongs;
+                  } else if (smartItem['title'] == 'Mais Tocadas') {
+                    selectedSongs = PlayerController.instance.mostPlayedSongs;
+                  } else if (smartItem['title'] == 'Últimas adicionadas') {
+                    selectedSongs = PlayerController.instance.recentlyAddedSongs;
+                  }
+
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (context) => SmartPlaylistScreen(
+                        title: smartItem['title'],
+                        songs: selectedSongs,
+                      ),
+                    ),
                   );
                 },
               );

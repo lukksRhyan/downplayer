@@ -2,6 +2,7 @@ import 'package:downplayer/controllers/player_controller.dart';
 import 'package:downplayer/screens/albums_tab.dart';
 import 'package:downplayer/screens/download_tab.dart';
 import 'package:downplayer/screens/playlists_tab.dart';
+import 'package:downplayer/screens/settings_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:on_audio_query/on_audio_query.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -14,8 +15,6 @@ class LibraryScreen extends StatefulWidget {
 }
 
 class _LibraryScreenState extends State<LibraryScreen> {
-  // Instância do plugin que fará a ponte com o MediaStore do Android
-  final OnAudioQuery _audioQuery = OnAudioQuery();
   bool _hasPermission = false;
 
   @override
@@ -45,11 +44,17 @@ class _LibraryScreenState extends State<LibraryScreen> {
         _hasPermission = status.isGranted;
       });
     }
+
+    // =========================================================
+    // A CORREÇÃO CRUCIAL 1: Alimentar a memória do aplicativo!
+    // =========================================================
+    if (_hasPermission) {
+      PlayerController.instance.loadSongs();
+    }
   }
 
  @override
   Widget build(BuildContext context) {
-    // 1. MUDAR O LENGTH PARA 5 AQUI
     return DefaultTabController(
       length: 5, 
       child: Scaffold(
@@ -59,7 +64,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
           actions: [
             IconButton(icon: const Icon(Icons.search), onPressed: () {}),
             IconButton(icon: const Icon(Icons.sort), onPressed: () {}),
-            IconButton(icon: const Icon(Icons.more_vert), onPressed: () {}),
+            IconButton(
+              icon: const Icon(Icons.more_vert), 
+              onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (context) => const SettingsScreen()))
+            ),
           ],
           bottom: const TabBar(
             isScrollable: true,
@@ -69,7 +77,6 @@ class _LibraryScreenState extends State<LibraryScreen> {
               Tab(text: 'ÁLBUNS'),
               Tab(text: 'ARTISTAS'),
               Tab(text: 'PLAYLISTS'),
-              // 2. ADICIONAR A ABA VISUAL AQUI
               Tab(text: 'DOWNLOADS'), 
             ],
           ),
@@ -80,7 +87,6 @@ class _LibraryScreenState extends State<LibraryScreen> {
             const AlbumsTab(),
             const Center(child: Text('Artistas')),
             const PlaylistsTab(),
-            // 3. A TELA DE DOWNLOAD FICA COMO 5º ITEM
             const DownloadTab(), 
           ],
         ),
@@ -88,6 +94,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
     );
   }
 
+  // =========================================================
+  // A CORREÇÃO CRUCIAL 2: Lista Reativa (ValueListenableBuilder)
+  // =========================================================
   Widget _buildSongsList() {
     if (!_hasPermission) {
       return const Center(
@@ -98,28 +107,23 @@ class _LibraryScreenState extends State<LibraryScreen> {
       );
     }
 
-    return FutureBuilder<List<SongModel>>(
-      // Faz a consulta real no dispositivo
-      future: _audioQuery.querySongs(
-        sortType: null,
-        orderType: OrderType.ASC_OR_SMALLER,
-        uriType: UriType.EXTERNAL,
-        ignoreCase: true,
-      ),
-      builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
-          return const Center(child: CircularProgressIndicator());
+    // Agora o ecrã fica à escuta do controlador. Se o download acabar, o ecrã atualiza sozinho!
+    return ValueListenableBuilder<List<SongModel>>(
+      valueListenable: PlayerController.instance.songsNotifier,
+      builder: (context, songs, child) {
+        // Se a lista estiver vazia, pode estar a carregar ou não haver músicas
+        if (songs.isEmpty) {
+          return const Center(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                CircularProgressIndicator(),
+                SizedBox(height: 16),
+                Text('A procurar músicas...'),
+              ],
+            )
+          );
         }
-
-        if (snapshot.hasError) {
-          return Center(child: Text('Erro ao carregar músicas: ${snapshot.error}'));
-        }
-
-        if (!snapshot.hasData || snapshot.data!.isEmpty) {
-          return const Center(child: Text('Nenhuma música encontrada no dispositivo.'));
-        }
-
-        List<SongModel> songs = snapshot.data!;
 
         return ListView.builder(
           padding: const EdgeInsets.only(bottom: 80), // Espaço para o mini player
@@ -129,7 +133,6 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
             return ListTile(
               contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-              // QueryArtworkWidget extrai a capa do álbum do arquivo MP3
               leading: QueryArtworkWidget(
                 id: song.id,
                 type: ArtworkType.AUDIO,
@@ -157,7 +160,6 @@ class _LibraryScreenState extends State<LibraryScreen> {
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                
                   IconButton(
                     icon: const Icon(Icons.more_vert),
                     onPressed: () {},
@@ -166,7 +168,6 @@ class _LibraryScreenState extends State<LibraryScreen> {
               ),
               onTap: () {
                 PlayerController.instance.playQueue(songs, initialIndex: index);
-      
               },
             );
           },

@@ -1,5 +1,8 @@
+import 'dart:io';
+import 'dart:async'; // <-- Necessário para o StreamSubscription
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 import 'package:on_audio_query/on_audio_query.dart'; 
 import '../services/youtube_service.dart';
@@ -16,15 +19,17 @@ class _DownloadTabState extends State<DownloadTab> {
   final TextEditingController _urlController = TextEditingController();
   final YoutubeService _ytService = YoutubeService();
   
-  // O Canal de comunicação direto com o Kotlin!
   static const platform = MethodChannel('com.example.downplayer/downloader');
+  // NOVO: Canal de receção da percentagem
+  static const progressChannel = EventChannel('com.example.downplayer/progress'); 
+  StreamSubscription? _progressSubscription;
   
   bool _isLoading = false;
   List<Video> _fetchedVideos = [];
   Set<String> _selectedVideoIds = {};
 
-  // --- VARIÁVEIS DE ESTADO DO DOWNLOAD ---
   bool _isDownloading = false;
+  double _downloadProgress = 0.0;
   String _currentDownloadTitle = '';
   int _currentDownloadIndex = 0;
   int _totalDownloads = 0;
@@ -48,7 +53,6 @@ class _DownloadTabState extends State<DownloadTab> {
     });
   }
 
-  // --- MOTOR DE DOWNLOAD (HÍBRIDO KOTLIN/DART) ---
   Future<void> _processDownloads({required bool playAfter}) async {
     if (_selectedVideoIds.isEmpty || _isDownloading) return;
 
@@ -58,7 +62,6 @@ class _DownloadTabState extends State<DownloadTab> {
       _currentDownloadIndex = 0;
     });
 
-    // Pega os vídeos na ordem em que aparecem na lista
     List<Video> videosToDownload = _fetchedVideos
         .where((v) => _selectedVideoIds.contains(v.id.value))
         .toList();
@@ -71,21 +74,42 @@ class _DownloadTabState extends State<DownloadTab> {
       setState(() {
         _currentDownloadIndex = i + 1;
         _currentDownloadTitle = video.title;
+        _downloadProgress = 0.0; // Zera o progresso da nova música
+      });
+
+      // Começa a escutar o progresso do Kotlin
+      _progressSubscription = progressChannel.receiveBroadcastStream().listen((progress) {
+        if (mounted) {
+          setState(() {
+            _downloadProgress = (progress as num).toDouble();
+          });
+        }
       });
 
       try {
-        // 1. Manda o Kotlin descarregar contornando as proteções do YouTube
-        final String musicDirPath = await platform.invokeMethod('startDownload', {'url': video.url});
-debugPrint("Pasta segura do Android: $musicDirPath");
+        String cleanTitle = video.title.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
 
-        // 2. Se o utilizador quis Escutar, preparamos a música para o Player
+        final String musicDirPath = await platform.invokeMethod('startDownload', {
+          'url': video.url,
+          'title': cleanTitle,
+        });
+
+        final prefs = await SharedPreferences.getInstance();
+        String publicPath = prefs.getString('download_path') ?? '/storage/emulated/0/Music';
+        
+        File hiddenFile = File('$musicDirPath/$cleanTitle.mp3');
+        String finalPath = '$publicPath/$cleanTitle.mp3';
+        File publicFile = File(finalPath);
+
+        if (await hiddenFile.exists()) {
+          await hiddenFile.copy(publicFile.path); 
+          await hiddenFile.delete(); 
+        }
+
+        final OnAudioQuery audioQuery = OnAudioQuery();
+        await audioQuery.scanMedia(publicFile.path);
+
         if (playAfter) {
-    String cleanTitle = video.title.replaceAll(RegExp(r'[\\/:*?"<>|]'), '');
-    
-    // Juntamos o caminho seguro que o Kotlin nos deu com o nome da música
-    String finalPath = '$musicDirPath/$cleanTitle.m4a';
-
-          // Criamos um modelo de música virtual para o just_audio
           SongModel newSong = SongModel({
             '_id': video.id.hashCode,
             'title': video.title,
@@ -93,7 +117,6 @@ debugPrint("Pasta segura do Android: $musicDirPath");
             '_data': finalPath, 
             'duration': video.duration?.inMilliseconds ?? 0,
           });
-          
           downloadedSongs.add(newSong);
         }
       } catch (e) {
@@ -103,14 +126,16 @@ debugPrint("Pasta segura do Android: $musicDirPath");
             SnackBar(content: Text('Falha ao baixar: ${video.title}')),
           );
         }
+      } finally {
+        // Cancela a escuta desta música quando terminar (ou falhar)
+        await _progressSubscription?.cancel();
       }
     }
 
-    // Finaliza o estado de download
     setState(() {
       _isDownloading = false;
       _currentDownloadTitle = '';
-      _selectedVideoIds.clear(); // Limpa a seleção
+      _selectedVideoIds.clear(); 
     });
 
     if (mounted) {
@@ -118,8 +143,9 @@ debugPrint("Pasta segura do Android: $musicDirPath");
         const SnackBar(content: Text('Todos os downloads foram concluídos!')),
       );
     }
-
-    // 3. Injeta as músicas na fila de reprodução automaticamente!
+    
+    PlayerController.instance.loadSongs();
+    
     if (playAfter && downloadedSongs.isNotEmpty) {
       PlayerController.instance.playQueue(downloadedSongs, initialIndex: 0);
     }
@@ -129,6 +155,7 @@ debugPrint("Pasta segura do Android: $musicDirPath");
   void dispose() {
     _urlController.dispose();
     _ytService.dispose();
+    _progressSubscription?.cancel();
     super.dispose();
   }
 
@@ -137,7 +164,6 @@ debugPrint("Pasta segura do Android: $musicDirPath");
     return Scaffold(
       body: Column(
         children: [
-          // Campo de Busca
           Padding(
             padding: const EdgeInsets.all(16.0),
             child: Row(
@@ -167,8 +193,6 @@ debugPrint("Pasta segura do Android: $musicDirPath");
               ],
             ),
           ),
-
-          // Lista de Músicas
           Expanded(
             child: _fetchedVideos.isEmpty && !_isLoading
                 ? const Center(child: Text('Nenhuma mídia carregada.', style: TextStyle(color: Colors.grey)))
@@ -181,7 +205,6 @@ debugPrint("Pasta segura do Android: $musicDirPath");
 
                       return CheckboxListTile(
                         value: isSelected,
-                        // Desativa a checkbox se estiver a baixar
                         onChanged: _isDownloading ? null : (bool? value) {
                           setState(() {
                             if (value == true) {
@@ -215,7 +238,6 @@ debugPrint("Pasta segura do Android: $musicDirPath");
                   ),
           ),
           
-          // --- CARD DE PROGRESSO DO DOWNLOAD ---
           if (_isDownloading)
             Container(
               margin: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
@@ -245,8 +267,11 @@ debugPrint("Pasta segura do Android: $musicDirPath");
                           fontWeight: FontWeight.bold,
                         ),
                       ),
+                      // Muda o texto dinamicamente dependendo da fase do download
                       Text(
-                        'Aguarde...',
+                        (_downloadProgress > 0 && _downloadProgress < 100) 
+                            ? '${_downloadProgress.toStringAsFixed(1)}%'
+                            : 'Processando Capa...',
                         style: TextStyle(
                           color: Theme.of(context).colorScheme.primary,
                           fontWeight: FontWeight.bold,
@@ -268,18 +293,20 @@ debugPrint("Pasta segura do Android: $musicDirPath");
                       minHeight: 8,
                       backgroundColor: Colors.black12,
                       color: Theme.of(context).colorScheme.primary,
+                      // A LÓGICA MÁGICA: Se estiver entre 0.1 e 99.9%, mostra a barra a encher. 
+                      // Se for 100%, volta a ser null e ativa a animação deslizante do Flutter!
+                      value: (_downloadProgress > 0.0 && _downloadProgress < 100.0) 
+                          ? (_downloadProgress / 100) 
+                          : null,
                     ),
                   ),
                 ],
               ),
             ),
-
-          // Espaço inferior para não conflitar com a barra do player
           const SizedBox(height: 80),
         ],
       ),
       
-      // Painel de Botões
       bottomSheet: _fetchedVideos.isNotEmpty && !_isDownloading ? Container(
         padding: const EdgeInsets.only(left: 16, right: 16, top: 16, bottom: 80),
         decoration: BoxDecoration(

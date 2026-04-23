@@ -210,9 +210,20 @@ class PlayerScreen extends StatelessWidget {
                   ],
                 ),
               ),
-              IconButton(
-                icon: const Icon(Icons.favorite_border),
-                onPressed: () {},
+             ValueListenableBuilder<List<String>>(
+                valueListenable: PlayerController.instance.favoritesNotifier,
+                builder: (context, favorites, child) {
+                  final isFav = favorites.contains(song.id.toString());
+                  return IconButton(
+                    icon: Icon(
+                      isFav ? Icons.favorite : Icons.favorite_border,
+                      color: isFav ? Colors.redAccent : null,
+                    ),
+                    onPressed: () {
+                      PlayerController.instance.toggleFavorite(song.id.toString());
+                    },
+                  );
+                },
               ),
             ],
           ),
