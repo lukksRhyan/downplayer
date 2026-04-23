@@ -1,5 +1,5 @@
-import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 import 'package:on_audio_query/on_audio_query.dart'; 
 import '../services/youtube_service.dart';
@@ -16,13 +16,15 @@ class _DownloadTabState extends State<DownloadTab> {
   final TextEditingController _urlController = TextEditingController();
   final YoutubeService _ytService = YoutubeService();
   
+  // O Canal de comunicação direto com o Kotlin!
+  static const platform = MethodChannel('com.example.downplayer/downloader');
+  
   bool _isLoading = false;
   List<Video> _fetchedVideos = [];
   Set<String> _selectedVideoIds = {};
 
   // --- VARIÁVEIS DE ESTADO DO DOWNLOAD ---
   bool _isDownloading = false;
-  double _downloadProgress = 0.0;
   String _currentDownloadTitle = '';
   int _currentDownloadIndex = 0;
   int _totalDownloads = 0;
@@ -46,8 +48,8 @@ class _DownloadTabState extends State<DownloadTab> {
     });
   }
 
-  // --- MOTOR DE DOWNLOAD REAL ---
-  Future<void> _startDownloadProcess() async {
+  // --- MOTOR DE DOWNLOAD (HÍBRIDO KOTLIN/DART) ---
+  Future<void> _processDownloads({required bool playAfter}) async {
     if (_selectedVideoIds.isEmpty || _isDownloading) return;
 
     setState(() {
@@ -61,11 +63,7 @@ class _DownloadTabState extends State<DownloadTab> {
         .where((v) => _selectedVideoIds.contains(v.id.value))
         .toList();
 
-    // Define a pasta pública de músicas do Android
-    Directory dir = Directory('/storage/emulated/0/Music');
-    if (!await dir.exists()) {
-      await dir.create(recursive: true);
-    }
+    List<SongModel> downloadedSongs = [];
 
     for (int i = 0; i < videosToDownload.length; i++) {
       Video video = videosToDownload[i];
@@ -73,44 +71,46 @@ class _DownloadTabState extends State<DownloadTab> {
       setState(() {
         _currentDownloadIndex = i + 1;
         _currentDownloadTitle = video.title;
-        _downloadProgress = 0.0;
       });
 
       try {
-        // Pede os dados de streaming ao YouTube
-        var manifest = await _ytService.yt.videos.streamsClient.getManifest(video.id);
-        var audioStreamInfo = manifest.audioOnly.withHighestBitrate();
-        var stream = _ytService.yt.videos.streamsClient.get(audioStreamInfo);
+        // 1. Manda o Kotlin descarregar contornando as proteções do YouTube
+        final String musicDirPath = await platform.invokeMethod('startDownload', {'url': video.url});
+debugPrint("Pasta segura do Android: $musicDirPath");
 
-        // Limpa o nome do arquivo para não ter caracteres inválidos no Windows/Android
-        String cleanTitle = video.title.replaceAll(RegExp(r'[\\/:*?"<>|]'), '');
-        File file = File('${dir.path}/$cleanTitle.m4a');
-        var fileStream = file.openWrite();
+        // 2. Se o utilizador quis Escutar, preparamos a música para o Player
+        if (playAfter) {
+    String cleanTitle = video.title.replaceAll(RegExp(r'[\\/:*?"<>|]'), '');
+    
+    // Juntamos o caminho seguro que o Kotlin nos deu com o nome da música
+    String finalPath = '$musicDirPath/$cleanTitle.m4a';
 
-        int totalBytes = audioStreamInfo.size.totalBytes;
-        int downloadedBytes = 0;
-
-        // Escuta os bytes chegando e atualiza a barra de progresso
-        await for (var data in stream) {
-          downloadedBytes += data.length;
-          fileStream.add(data);
-          
-          setState(() {
-            _downloadProgress = downloadedBytes / totalBytes;
+          // Criamos um modelo de música virtual para o just_audio
+          SongModel newSong = SongModel({
+            '_id': video.id.hashCode,
+            'title': video.title,
+            'artist': video.author,
+            '_data': finalPath, 
+            'duration': video.duration?.inMilliseconds ?? 0,
           });
+          
+          downloadedSongs.add(newSong);
         }
-        await fileStream.close();
-        
       } catch (e) {
         debugPrint('Erro ao baixar ${video.title}: $e');
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Falha ao baixar: ${video.title}')),
+          );
+        }
       }
     }
 
     // Finaliza o estado de download
     setState(() {
       _isDownloading = false;
-      _downloadProgress = 0.0;
       _currentDownloadTitle = '';
+      _selectedVideoIds.clear(); // Limpa a seleção
     });
 
     if (mounted) {
@@ -118,36 +118,10 @@ class _DownloadTabState extends State<DownloadTab> {
         const SnackBar(content: Text('Todos os downloads foram concluídos!')),
       );
     }
-  }
 
-  void _downloadOnly() {
-    _startDownloadProcess();
-  }
-
-  void _downloadAndListen() async {
-    if (_selectedVideoIds.isEmpty) return;
-    
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Preparando streaming e iniciando downloads...')),
-    );
-
-    List<Video> selectedVideos = _fetchedVideos.where((v) => _selectedVideoIds.contains(v.id.value)).toList();
-    String? firstAudioUrl = await _ytService.getAudioStreamUrl(selectedVideos.first.id);
-    
-    if (firstAudioUrl != null) {
-      // Cria a faixa virtual para o player tocar via internet imediatamente
-      SongModel streamSong = SongModel({
-        '_id': 9999,
-        'title': selectedVideos.first.title,
-        'artist': selectedVideos.first.author,
-        '_data': firstAudioUrl, 
-        'duration': selectedVideos.first.duration?.inMilliseconds ?? 0,
-      });
-
-      PlayerController.instance.playSong(streamSong);
-
-      // Enquanto a música toca, o download em segundo plano das selecionadas inicia
-      _startDownloadProcess();
+    // 3. Injeta as músicas na fila de reprodução automaticamente!
+    if (playAfter && downloadedSongs.isNotEmpty) {
+      PlayerController.instance.playQueue(downloadedSongs, initialIndex: 0);
     }
   }
 
@@ -207,7 +181,7 @@ class _DownloadTabState extends State<DownloadTab> {
 
                       return CheckboxListTile(
                         value: isSelected,
-                        // Desativa a checkbox se estiver baixando
+                        // Desativa a checkbox se estiver a baixar
                         onChanged: _isDownloading ? null : (bool? value) {
                           setState(() {
                             if (value == true) {
@@ -265,14 +239,14 @@ class _DownloadTabState extends State<DownloadTab> {
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       Text(
-                        'Baixando $_currentDownloadIndex de $_totalDownloads',
+                        'A transferir $_currentDownloadIndex de $_totalDownloads',
                         style: TextStyle(
                           color: Theme.of(context).colorScheme.onSecondaryContainer,
                           fontWeight: FontWeight.bold,
                         ),
                       ),
                       Text(
-                        '${(_downloadProgress * 100).toStringAsFixed(0)}%',
+                        'Aguarde...',
                         style: TextStyle(
                           color: Theme.of(context).colorScheme.primary,
                           fontWeight: FontWeight.bold,
@@ -291,7 +265,6 @@ class _DownloadTabState extends State<DownloadTab> {
                   ClipRRect(
                     borderRadius: BorderRadius.circular(8),
                     child: LinearProgressIndicator(
-                      value: _downloadProgress,
                       minHeight: 8,
                       backgroundColor: Colors.black12,
                       color: Theme.of(context).colorScheme.primary,
@@ -306,7 +279,7 @@ class _DownloadTabState extends State<DownloadTab> {
         ],
       ),
       
-      // Painel de Botões (Oculto durante o download)
+      // Painel de Botões
       bottomSheet: _fetchedVideos.isNotEmpty && !_isDownloading ? Container(
         padding: const EdgeInsets.only(left: 16, right: 16, top: 16, bottom: 80),
         decoration: BoxDecoration(
@@ -319,7 +292,9 @@ class _DownloadTabState extends State<DownloadTab> {
           children: [
             Expanded(
               child: OutlinedButton.icon(
-                onPressed: _selectedVideoIds.isEmpty ? null : _downloadOnly,
+                onPressed: _selectedVideoIds.isEmpty 
+                    ? null 
+                    : () => _processDownloads(playAfter: false),
                 icon: const Icon(Icons.download),
                 label: const Text('Só Baixar'),
                 style: OutlinedButton.styleFrom(
@@ -330,9 +305,11 @@ class _DownloadTabState extends State<DownloadTab> {
             const SizedBox(width: 12),
             Expanded(
               child: ElevatedButton.icon(
-                onPressed: _selectedVideoIds.isEmpty ? null : _downloadAndListen,
+                onPressed: _selectedVideoIds.isEmpty 
+                    ? null 
+                    : () => _processDownloads(playAfter: true),
                 icon: const Icon(Icons.play_circle_filled),
-                label: const Text('Baixar e Escutar'),
+                label: const Text('Baixar e Tocar'),
                 style: ElevatedButton.styleFrom(
                   padding: const EdgeInsets.symmetric(vertical: 12),
                 ),

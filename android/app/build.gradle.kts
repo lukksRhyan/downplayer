@@ -9,7 +9,11 @@ android {
     namespace = "com.example.downplayer"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
-
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -41,4 +45,13 @@ android {
 
 flutter {
     source = "../.."
+}
+dependencies {
+    // ... as suas outras dependências do Flutter ...
+
+   // MOTOR YT-DLP OFICIAL (Publicado no Maven Central pelo criador do Seal)
+    implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
+    implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")
+    // COROUTINES PARA SEGUNDO PLANO
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
 }
