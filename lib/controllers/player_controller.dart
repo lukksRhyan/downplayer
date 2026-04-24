@@ -20,6 +20,7 @@ class PlayerController {
   Map<String, int> playCounts = {};
 
   List<SongModel> currentQueue = [];
+  ConcatenatingAudioSource? _currentPlaylist;
 
   // Variáveis para a regra dos 5 segundos
   int? _trackedSongId;
@@ -160,10 +161,13 @@ class PlayerController {
   }
 
   // ==========================================
-  // REPRODUÇÃO E CONTROLES (Mantidos intactos!)
+  // REPRODUÇÃO E CONTROLOS DE FILA
   // ==========================================
+  
   Future<void> playQueue(List<SongModel> songs, {int initialIndex = 0}) async {
-    currentQueue = songs;
+    // Usamos List.from para desvincular a lista e podermos adicionar itens dinamicamente
+    currentQueue = List.from(songs); 
+    
     final audioSources = songs.map((song) {
       if (song.uri != null) {
         return AudioSource.uri(Uri.parse(song.uri!), tag: song);
@@ -172,12 +176,31 @@ class PlayerController {
       }
     }).toList();
 
-    final playlist = ConcatenatingAudioSource(children: audioSources);
+    // Guardamos a referência da playlist atual na variável
+    _currentPlaylist = ConcatenatingAudioSource(children: audioSources);
     try {
-      await audioPlayer.setAudioSource(playlist, initialIndex: initialIndex, initialPosition: Duration.zero);
+      await audioPlayer.setAudioSource(_currentPlaylist!, initialIndex: initialIndex, initialPosition: Duration.zero);
       audioPlayer.play();
     } catch (e) {
       debugPrint("Erro ao reproduzir fila: $e");
+    }
+  }
+
+  // NOVO MÉTODO: Injeta uma música no fim da fila sem parar o que está a tocar!
+  Future<void> addToQueue(SongModel song) async {
+    currentQueue.add(song); // Adiciona na memória da interface
+    
+    final source = song.uri != null
+        ? AudioSource.uri(Uri.parse(song.uri!), tag: song)
+        : AudioSource.file(song.data, tag: song);
+
+    // Se já estiver algo a tocar, injetamos silenciosamente
+    if (_currentPlaylist != null) {
+      await _currentPlaylist!.add(source);
+      debugPrint(">>> ${song.title} adicionada ao fim da fila!");
+    } else {
+      // Se não houver nada a tocar (segurança), começa uma fila nova
+      playQueue([song]);
     }
   }
 

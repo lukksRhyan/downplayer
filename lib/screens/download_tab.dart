@@ -1,5 +1,5 @@
 import 'dart:io';
-import 'dart:async'; // <-- Necessário para o StreamSubscription
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -7,6 +7,9 @@ import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 import 'package:on_audio_query/on_audio_query.dart'; 
 import '../services/youtube_service.dart';
 import '../controllers/player_controller.dart'; 
+
+// --- NOVO: Enumeração dos Estados Visuais da Música ---
+enum DownloadItemStatus { none, downloading, success, error }
 
 class DownloadTab extends StatefulWidget {
   const DownloadTab({super.key});
@@ -20,7 +23,6 @@ class _DownloadTabState extends State<DownloadTab> {
   final YoutubeService _ytService = YoutubeService();
   
   static const platform = MethodChannel('com.example.downplayer/downloader');
-  // NOVO: Canal de receção da percentagem
   static const progressChannel = EventChannel('com.example.downplayer/progress'); 
   StreamSubscription? _progressSubscription;
   
@@ -28,11 +30,15 @@ class _DownloadTabState extends State<DownloadTab> {
   List<Video> _fetchedVideos = [];
   Set<String> _selectedVideoIds = {};
 
+  // --- NOVO: Mapa para guardar o estado de cada música individual ---
+  Map<String, DownloadItemStatus> _downloadStatuses = {};
+
   bool _isDownloading = false;
   double _downloadProgress = 0.0;
   String _currentDownloadTitle = '';
   int _currentDownloadIndex = 0;
   int _totalDownloads = 0;
+  String _currentStepText = ''; 
 
   Future<void> _fetchMedia() async {
     final url = _urlController.text.trim();
@@ -42,6 +48,7 @@ class _DownloadTabState extends State<DownloadTab> {
       _isLoading = true;
       _fetchedVideos.clear();
       _selectedVideoIds.clear();
+      _downloadStatuses.clear(); // Limpa os estados ao fazer nova busca
     });
 
     final videos = await _ytService.fetchFromUrl(url);
@@ -60,13 +67,18 @@ class _DownloadTabState extends State<DownloadTab> {
       _isDownloading = true;
       _totalDownloads = _selectedVideoIds.length;
       _currentDownloadIndex = 0;
+
+      // 1. Marca todas as músicas selecionadas com o "Reloginho Laranja" imediatamente!
+      for (var id in _selectedVideoIds) {
+        _downloadStatuses[id] = DownloadItemStatus.downloading;
+      }
     });
 
     List<Video> videosToDownload = _fetchedVideos
         .where((v) => _selectedVideoIds.contains(v.id.value))
         .toList();
 
-    List<SongModel> downloadedSongs = [];
+    bool isFirstDownloaded = true; 
 
     for (int i = 0; i < videosToDownload.length; i++) {
       Video video = videosToDownload[i];
@@ -74,14 +86,19 @@ class _DownloadTabState extends State<DownloadTab> {
       setState(() {
         _currentDownloadIndex = i + 1;
         _currentDownloadTitle = video.title;
-        _downloadProgress = 0.0; // Zera o progresso da nova música
+        _downloadProgress = 0.0; 
+        _currentStepText = 'A preparar motor yt-dlp...';
       });
 
-      // Começa a escutar o progresso do Kotlin
       _progressSubscription = progressChannel.receiveBroadcastStream().listen((progress) {
         if (mounted) {
           setState(() {
             _downloadProgress = (progress as num).toDouble();
+            if (_downloadProgress > 0.0 && _downloadProgress < 100.0) {
+              _currentStepText = 'A descarregar áudio do servidor...';
+            } else if (_downloadProgress >= 100.0) {
+              _currentStepText = 'A embutir capa e metadados...';
+            }
           });
         }
       });
@@ -94,6 +111,8 @@ class _DownloadTabState extends State<DownloadTab> {
           'title': cleanTitle,
         });
 
+        setState(() { _currentStepText = 'A mover para a pasta pública...'; });
+        
         final prefs = await SharedPreferences.getInstance();
         String publicPath = prefs.getString('download_path') ?? '/storage/emulated/0/Music';
         
@@ -106,8 +125,15 @@ class _DownloadTabState extends State<DownloadTab> {
           await hiddenFile.delete(); 
         }
 
+        setState(() { _currentStepText = 'A registar na biblioteca...'; });
+        
         final OnAudioQuery audioQuery = OnAudioQuery();
         await audioQuery.scanMedia(publicFile.path);
+
+        // 2. SUCESSO! Muda o ícone para o "Certo Verde"
+        setState(() {
+          _downloadStatuses[video.id.value] = DownloadItemStatus.success;
+        });
 
         if (playAfter) {
           SongModel newSong = SongModel({
@@ -117,17 +143,28 @@ class _DownloadTabState extends State<DownloadTab> {
             '_data': finalPath, 
             'duration': video.duration?.inMilliseconds ?? 0,
           });
-          downloadedSongs.add(newSong);
+          
+          if (isFirstDownloaded) {
+            PlayerController.instance.playQueue([newSong]);
+            isFirstDownloaded = false; 
+          } else {
+            PlayerController.instance.addToQueue(newSong);
+          }
         }
       } catch (e) {
         debugPrint('Erro ao baixar ${video.title}: $e');
+        
+        // 3. ERRO! Muda o ícone para a "Exclamação Vermelha"
+        setState(() {
+          _downloadStatuses[video.id.value] = DownloadItemStatus.error;
+        });
+
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(content: Text('Falha ao baixar: ${video.title}')),
           );
         }
       } finally {
-        // Cancela a escuta desta música quando terminar (ou falhar)
         await _progressSubscription?.cancel();
       }
     }
@@ -145,10 +182,6 @@ class _DownloadTabState extends State<DownloadTab> {
     }
     
     PlayerController.instance.loadSongs();
-    
-    if (playAfter && downloadedSongs.isNotEmpty) {
-      PlayerController.instance.playQueue(downloadedSongs, initialIndex: 0);
-    }
   }
 
   @override
@@ -161,6 +194,11 @@ class _DownloadTabState extends State<DownloadTab> {
 
   @override
   Widget build(BuildContext context) {
+    double overallProgress = 0.0;
+    if (_totalDownloads > 0 && _isDownloading) {
+      overallProgress = ((_currentDownloadIndex - 1) + (_downloadProgress / 100)) / _totalDownloads;
+    }
+
     return Scaffold(
       body: Column(
         children: [
@@ -202,19 +240,56 @@ class _DownloadTabState extends State<DownloadTab> {
                     itemBuilder: (context, index) {
                       final video = _fetchedVideos[index];
                       final isSelected = _selectedVideoIds.contains(video.id.value);
+                      
+                      // Obtém o estado atual desta música
+                      final status = _downloadStatuses[video.id.value] ?? DownloadItemStatus.none;
 
-                      return CheckboxListTile(
-                        value: isSelected,
-                        onChanged: _isDownloading ? null : (bool? value) {
+                      // ==========================================
+                      // LÓGICA DO ÍCONE TRASEIRO
+                      // ==========================================
+                      Widget? trailingWidget;
+                      switch (status) {
+                        case DownloadItemStatus.none:
+                          // Se ainda não começou a baixar, mostra a Checkbox normal
+                          trailingWidget = Checkbox(
+                            value: isSelected,
+                            onChanged: _isDownloading ? null : (bool? value) {
+                              setState(() {
+                                if (value == true) {
+                                  _selectedVideoIds.add(video.id.value);
+                                } else {
+                                  _selectedVideoIds.remove(video.id.value);
+                                }
+                              });
+                            },
+                          );
+                          break;
+                        case DownloadItemStatus.downloading:
+                          // Reloginho Laranja
+                          trailingWidget = const Icon(Icons.access_time_filled, color: Colors.orange, size: 28);
+                          break;
+                        case DownloadItemStatus.success:
+                          // Certo Verde
+                          trailingWidget = const Icon(Icons.check_circle, color: Colors.green, size: 28);
+                          break;
+                        case DownloadItemStatus.error:
+                          // Exclamação Vermelha
+                          trailingWidget = const Icon(Icons.error, color: Colors.red, size: 28);
+                          break;
+                      }
+
+                      return ListTile(
+                        // Permite clicar na linha inteira para selecionar (se não estiver a baixar)
+                        onTap: (_isDownloading || status != DownloadItemStatus.none) ? null : () {
                           setState(() {
-                            if (value == true) {
-                              _selectedVideoIds.add(video.id.value);
-                            } else {
+                            if (isSelected) {
                               _selectedVideoIds.remove(video.id.value);
+                            } else {
+                              _selectedVideoIds.add(video.id.value);
                             }
                           });
                         },
-                        secondary: ClipRRect(
+                        leading: ClipRRect(
                           borderRadius: BorderRadius.circular(8),
                           child: Image.network(
                             video.thumbnails.lowResUrl,
@@ -233,6 +308,8 @@ class _DownloadTabState extends State<DownloadTab> {
                           '${video.author} • ${video.duration?.inMinutes}:${(video.duration?.inSeconds ?? 0 % 60).toString().padLeft(2, '0')}',
                           style: const TextStyle(fontSize: 12),
                         ),
+                        // O ícone dinâmico é colocado aqui!
+                        trailing: trailingWidget, 
                       );
                     },
                   ),
@@ -261,17 +338,14 @@ class _DownloadTabState extends State<DownloadTab> {
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       Text(
-                        'A transferir $_currentDownloadIndex de $_totalDownloads',
+                        'Progresso Total ($_currentDownloadIndex de $_totalDownloads)',
                         style: TextStyle(
                           color: Theme.of(context).colorScheme.onSecondaryContainer,
                           fontWeight: FontWeight.bold,
                         ),
                       ),
-                      // Muda o texto dinamicamente dependendo da fase do download
                       Text(
-                        (_downloadProgress > 0 && _downloadProgress < 100) 
-                            ? '${_downloadProgress.toStringAsFixed(1)}%'
-                            : 'Processando Capa...',
+                        '${(overallProgress * 100).toStringAsFixed(1)}%',
                         style: TextStyle(
                           color: Theme.of(context).colorScheme.primary,
                           fontWeight: FontWeight.bold,
@@ -280,21 +354,61 @@ class _DownloadTabState extends State<DownloadTab> {
                     ],
                   ),
                   const SizedBox(height: 8),
-                  Text(
-                    _currentDownloadTitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: Theme.of(context).colorScheme.onSecondaryContainer),
-                  ),
-                  const SizedBox(height: 12),
                   ClipRRect(
                     borderRadius: BorderRadius.circular(8),
                     child: LinearProgressIndicator(
                       minHeight: 8,
                       backgroundColor: Colors.black12,
                       color: Theme.of(context).colorScheme.primary,
-                      // A LÓGICA MÁGICA: Se estiver entre 0.1 e 99.9%, mostra a barra a encher. 
-                      // Se for 100%, volta a ser null e ativa a animação deslizante do Flutter!
+                      value: overallProgress,
+                    ),
+                  ),
+                  
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 12),
+                    child: Divider(height: 1, thickness: 1),
+                  ),
+
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Expanded(
+                        child: Text(
+                          _currentDownloadTitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: Theme.of(context).colorScheme.onSecondaryContainer,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        _downloadProgress > 0 ? '${_downloadProgress.toStringAsFixed(1)}%' : '',
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.secondary,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    _currentStepText,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.primary,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: LinearProgressIndicator(
+                      minHeight: 6,
+                      backgroundColor: Colors.black12,
+                      color: Theme.of(context).colorScheme.secondary,
                       value: (_downloadProgress > 0.0 && _downloadProgress < 100.0) 
                           ? (_downloadProgress / 100) 
                           : null,
